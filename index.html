@@ -1,0 +1,58 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow"><title>GMG InSAR · Sign in</title>
+<style>
+*{box-sizing:border-box}html,body{height:100%;margin:0}
+body{font:14px/1.5 Helvetica,Arial,sans-serif;background:#f1f1f1;color:#333;display:flex;flex-direction:column}
+header{padding:20px 28px;background:#fff;border-bottom:1px solid #c8c8c8}
+.wm b{font-weight:700;font-size:28px;letter-spacing:-.02em;color:#ff6c0c}.wm span{font-weight:700;font-size:28px;letter-spacing:-.02em;color:#333;margin-left:7px}
+.wm small{display:block;color:#737478;font-size:12.5px;margin-top:2px}
+main{flex:1;display:flex;align-items:center;justify-content:center;padding:24px}
+form{background:#fff;width:100%;max-width:380px;padding:28px 30px 26px;border:1px solid #c8c8c8;border-top:5px solid #c24400}
+h1{font-size:24px;margin:0 0 6px;color:#000}p{margin:0 0 18px;color:#737478;font-size:13px}
+label{display:block;font-size:12px;font-weight:700;color:#333;margin:14px 0 4px}
+input{width:100%;padding:9px 10px;border:1px solid #c8c8c8;border-radius:0;font:inherit}
+input:focus{outline:2px solid #0072a8;outline-offset:-1px;border-color:#0072a8}
+button{margin-top:20px;width:100%;padding:11px;background:#c24400;color:#fff;border:0;border-radius:0;font:inherit;font-weight:700;cursor:pointer}
+button:hover{background:#762900}button:disabled{background:#999;cursor:wait}
+#err{display:none;margin:0 0 4px;padding:8px 10px;background:#fdecea;color:#b42318;font-size:13px}
+footer{padding:16px 28px;background:#003b4c;color:#d5e2e6;font-size:12.5px}
+</style></head><body>
+<header><div class="wm"><b>GMG</b><span>InSAR</span><small>Ground deformation from satellite radar</small></div></header>
+<main><form id="f" autocomplete="on">
+ <h1>Sign in</h1><p>Ground deformation of the Permian Basin from Sentinel-1 InSAR. Access is by issued account.</p>
+ <div id="err"></div>
+ <label for="user">Account</label><input id="user" name="user" autocomplete="username" autocapitalize="none" spellcheck="false" required autofocus>
+ <label for="password">Password</label><input id="password" name="password" type="password" autocomplete="current-password" required>
+ <button id="go" type="submit">Sign in</button>
+</form></main>
+<footer>GMG InSAR · Permian Basin · Sentinel-1</footer>
+<script>
+const te=new TextEncoder(), DAYS=7;
+const hex=b=>[...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,"0")).join("");
+const unb=s=>Uint8Array.from(atob(s.replace(/-/g,"+").replace(/_/g,"/")+"===".slice((s.length+3)%4)),c=>c.charCodeAt(0));
+const err=t=>{const e=document.getElementById("err"); e.style.display=t?"block":"none"; e.textContent=t||"";};
+function idbPut(v){return new Promise((ok,bad)=>{const q=indexedDB.open("gmg-insar",1); q.onupgradeneeded=()=>q.result.createObjectStore("s");
+  q.onerror=()=>bad(q.error); q.onsuccess=()=>{const db=q.result, tx=db.transaction("s","readwrite"); tx.objectStore("s").put(v,"session");
+  tx.oncomplete=()=>{db.close(); ok();}; tx.onerror=()=>{db.close(); bad(tx.error);};};});}
+const ready=("serviceWorker" in navigator)?navigator.serviceWorker.register("sw.js",{scope:"./"}).then(()=>navigator.serviceWorker.ready):Promise.reject(new Error("nosw"));
+ready.catch(()=>err("This browser cannot open the site (service workers are off, e.g. a private window in Firefox)."));
+const nxt=()=>{const n=new URLSearchParams(location.search).get("next")||""; return /^app(\/[^:]*)?$/.test(n)?n:"app/";};
+document.getElementById("f").onsubmit=async ev=>{ev.preventDefault(); err(""); const b=document.getElementById("go"); b.disabled=true; b.textContent="Signing in…";
+  try{
+    const user=document.getElementById("user").value.trim().toLowerCase(), pw=document.getElementById("password").value;
+    const r=await fetch("k/"+hex(await crypto.subtle.digest("SHA-256",te.encode("gmg-insar-k:"+user))).slice(0,24)+".json",{cache:"no-store"});
+    if(!r.ok) throw new Error("bad");
+    const a=await r.json(), w=unb(a.w);
+    const pk=await crypto.subtle.importKey("raw",te.encode(pw),"PBKDF2",false,["deriveKey"]);
+    const kek=await crypto.subtle.deriveKey({name:"PBKDF2",hash:"SHA-256",salt:unb(a.salt),iterations:a.iter},pk,{name:"AES-GCM",length:256},false,["decrypt"]);
+    const m=await crypto.subtle.decrypt({name:"AES-GCM",iv:w.slice(0,12),additionalData:te.encode("gmg-insar-account:"+user)},kek,w.slice(12));
+    const hk=await crypto.subtle.importKey("raw",m,"HKDF",false,["deriveKey"]), salt=te.encode("gmg-insar-v1");
+    const enc=await crypto.subtle.deriveKey({name:"HKDF",hash:"SHA-256",salt,info:te.encode("enc")},hk,{name:"AES-GCM",length:256},false,["decrypt"]);
+    const name=await crypto.subtle.deriveKey({name:"HKDF",hash:"SHA-256",salt,info:te.encode("name")},hk,{name:"HMAC",hash:"SHA-256",length:256},false,["sign"]);
+    const kid=hex(await crypto.subtle.sign("HMAC",name,te.encode("kid"))).slice(0,16);
+    await ready; await idbPut({enc,name,kid,user,exp:Date.now()+DAYS*864e5});
+    const sw=navigator.serviceWorker.controller||(await navigator.serviceWorker.ready).active; if(sw) sw.postMessage("reload");
+    location.replace(nxt());
+  }catch(e){ err(e&&e.message==="nosw"?"This browser cannot open the site.":"Account or password not recognised."); b.disabled=false; b.textContent="Sign in"; }
+};
+</script></body></html>
